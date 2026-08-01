@@ -197,3 +197,9 @@ secrets/
 
 # Runflow CLI configuration (local only)
 // .runflow - REMOVED: needed for deploy
+
+# Runtime lead backups (CRM data)
+backups/
+
+# tsx temporary cache
+undefined/
