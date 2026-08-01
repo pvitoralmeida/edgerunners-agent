@@ -73,6 +73,26 @@ export async function fetchVetraLead(externalId: string) {
   return crmRequest(`/api/leads/${encodeURIComponent(externalId)}`);
 }
 
+export async function updateVetraLead(externalId: string, patch: Record<string, unknown>) {
+  const { baseUrl, apiKey } = getCrmConfig();
+  const response = await fetch(`${baseUrl}/api/leads/${encodeURIComponent(externalId)}`, {
+    method: "PATCH",
+    headers: {
+      accept: "application/json",
+      "content-type": "application/json",
+      "x-api-key": apiKey,
+    },
+    body: JSON.stringify(patch),
+  });
+
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error(`CRM update failed: ${response.status} ${body}`);
+  }
+
+  return response.json() as Promise<Record<string, unknown>>;
+}
+
 export const listLeads = createTool({
   id: "list_vetra_leads",
   description:
