@@ -1,5 +1,6 @@
 ﻿import { createTool } from "@runflow-ai/sdk";
 import { z } from "zod";
+import { analyzeTemperature } from "./analysis/temperature";
 import { fetchVetraLead } from "./vetraCrm";
 
 type LeadDocument = {
@@ -60,75 +61,124 @@ type SignalRule = {
   patterns: RegExp[];
 };
 
+type LossReason = {
+  reason: "preco" | "concorrente" | "timing" | "sumico" | "unclear";
+  evidence: string;
+  evidence_source: string;
+};
+
 const SIGNALS: SignalRule[] = [
   {
     signal: "decision_maker",
     weight: 18,
     field: "positive",
     sourceKinds: ["customer", "fair"],
-    patterns: [/\b(cfo|ceo|cro|diretor|diretora|vp|socio|socia|fundador|fundadora|decisor)\b/i],
+    patterns: [/\b(cfo|ceo|cro|diretor|diretora|vp|socio|sócio|socia|sócia|fundador|fundadora|decisor)\b/i],
+  },
+  {
+    signal: "budget_confirmed",
+    weight: 18,
+    field: "positive",
+    sourceKinds: ["customer"],
+    patterns: [/\b(budget aprovado|orcamento aprovado|orçamento aprovado|reserva declarada|alcada aprovada|alçada aprovada|teto aprovado|envelope aprovado)\b/i],
   },
   {
     signal: "clear_pain",
     weight: 14,
     field: "positive",
-    patterns: [/\b(manual|retrabalho|erro|erros|gargalo|demora|fila|processo|automatiza|reducao de erros|reduzir erros|glosa|recall|ruptura|churn)\b/i],
+    sourceKinds: ["customer", "fair"],
+    patterns: [/\b(manual|retrabalho|erro|erros|gargalo|demora|fila|processo|automatiza|automacao|automação|reducao de erros|reduzir erros|glosa|recall|ruptura|churn)\b/i],
   },
   {
     signal: "customer_urgency",
     weight: 16,
     field: "positive",
     sourceKinds: ["customer"],
-    patterns: [/\b(urgente|essa semana|esta semana|30 dias|imediato|prazo|go-live|precisamos resolver|comite.*04\/08|orcamento fecha)\b/i],
+    patterns: [/\b(urgente|essa semana|esta semana|30 dias|imediato|prazo|go-live|precisamos resolver|comite.*04\/08|comitê.*04\/08|orcamento fecha|orçamento fecha)\b/i],
   },
   {
     signal: "proposal_or_contract",
     weight: 16,
     field: "positive",
     sourceKinds: ["customer"],
-    patterns: [/\b(proposta|contrato|formalizar|assinatura|envie|mandar|pode enviar|numero fechado|n[uÃƒÆ’Ã‚Âº]mero fechado)\b/i],
+    patterns: [/\b(proposta|contrato|formalizar|assinatura|revisar contrato|minuta|juridico|jurídico)\b/i],
+  },
+  {
+    signal: "quote_request",
+    weight: 10,
+    field: "positive",
+    sourceKinds: ["customer"],
+    patterns: [/\b(numero fechado|número fechado|valor fechado|quanto custa|me passa o valor|me manda o valor|preciso do valor|preciso de valores|passa o valor)\b/i],
+  },
+  {
+    signal: "committee_confirmed",
+    weight: 20,
+    field: "positive",
+    sourceKinds: ["customer"],
+    patterns: [/\b(comite marcado|comitê marcado|comite definido|comitê definido|aprovado pelo comite|aprovado pelo comitê|comite aprovou|comitê aprovou|aprovacao do comite|aprovação do comitê|aprovacao concedida|aprovação concedida|orcamento aprovado|orçamento aprovado|diretoria aprovou|compras aprovou)\b/i],
+  },
+  {
+    signal: "committee_mention",
+    weight: 0,
+    field: "neutral",
+    sourceKinds: ["customer"],
+    patterns: [/\b(comite|comitê|compras|procurement|diretoria|financeiro|juridico|jurídico|aprovacao|aprovação|reuniao de decisao|reunião de decisão)\b/i],
+  },
+  {
+    signal: "pilot_or_kickoff",
+    weight: 20,
+    field: "positive",
+    sourceKinds: ["customer"],
+    patterns: [/\b(piloto aceito|piloto aprovado|kickoff|inicio do piloto|início do piloto|implantacao agendada|implantação agendada|go-live marcado)\b/i],
+  },
+  {
+    signal: "weak_fair_signal",
+    weight: 0,
+    field: "neutral",
+    sourceKinds: ["fair"],
+    patterns: [/\b(pegou brinde|escaneou cracha|escaneou crachá|assistiu palestra|pareceu interessado|visitou o stand|visitou o estande)\b/i],
   },
   {
     signal: "seller_follow_up_needed",
     weight: -6,
     field: "risk",
     sourceKinds: ["seller"],
-    patterns: [/\b(tentar segunda|melhor tentar|follow-up|ligacao sem resposta|deixei recado|tentativa de ligacao|sem resposta|reagendar)\b/i],
+    patterns: [/\b(tentar segunda|melhor tentar|follow-up|ligacao sem resposta|ligação sem resposta|deixei recado|tentativa de ligacao|tentativa de ligação|sem resposta|reagendar)\b/i],
   },
   {
     signal: "price_objection",
     weight: -22,
     field: "risk",
-    patterns: [/\b(sem budget|fora do budget|nao cabe|teto|envelope|37% acima|mais que o dobro|preco matou|preco aqui|perdido por preco|orcamento curto|fluxo de caixa|caro demais)\b/i],
+    patterns: [/\b(sem budget|fora do budget|nao cabe|não cabe|teto|envelope|37% acima|mais que o dobro|preco matou|preço matou|preco aqui|preço aqui|perdido por preco|perdido por preço|orcamento curto|orçamento curto|fluxo de caixa|caro demais)\b/i],
   },
   {
     signal: "competitor",
     weight: -18,
     field: "risk",
-    patterns: [/\b(perdemos para|perdido para|perdida para|perda inequivoca para|contratada|contratou|concorrente escolhido|reuniao com o concorrente|reuniao com concorrente|concorrente.*reuniao marcada|fornecedor atual|nexops|jurisflow|fluxone|processmax|salesforce|hubspot|pipedrive|rd station|zoho)\b/i],
+    patterns: [/\b(perdemos para|perda inequivoca para|perda inequívoca para|perda.*para|contratada|contratou|concorrente escolhido|reuniao com o concorrente|reunião com o concorrente|reuniao com concorrente|reunião com concorrente|concorrente.*reuniao marcada|concorrente.*reunião marcada|fornecedor atual|nexops|jurisflow|fluxone|processmax|salesforce|hubspot|pipedrive|rd station|zoho)\b/i],
   },
   {
     signal: "timing_risk",
     weight: -16,
     field: "risk",
-    patterns: [/\b(ano que vem|2027|proximo trimestre|sem prioridade|pausar|timing|depois vemos|retomar em|nao enviar agora|lead permanece perdido)\b/i],
+    patterns: [/\b(ano que vem|2027|proximo trimestre|próximo trimestre|sem prioridade|pausar|timing|depois vemos|retomar em|nao enviar agora|não enviar agora|lead permanece perdido)\b/i],
   },
   {
     signal: "customer_gone_quiet",
     weight: -16,
     field: "risk",
     sourceKinds: ["customer"],
-    patterns: [/\b(sem retorno|sumiu|nao respondeu|ghost|silencio absoluto|ausencia total de retorno)\b/i],
+    patterns: [/\b(sem retorno|sumiu|nao respondeu|não respondeu|ghost|silencio absoluto|silêncio absoluto|ausencia total de retorno|ausência total de retorno)\b/i],
   },
 ];
 
 const EXTRACTORS = {
-  budget: [/\b(R\$\s?\d[\d\.]*,?\d*\s?(mil|k)?|budget|orcamento|teto|envelope|reserva declarada|alcada)\b/i],
-  purchase_timeline: [/\b(comite\s+(de\s+)?(investimentos\s+)?(foi\s+)?(antecipado\s+)?(para\s+)?\d{2}\/\d{2}|orcamento\s+fecha|go-live|30\s+dias|60\s+dias|90\s+dias|janeiro|fevereiro|marco|abril|2027|ano\s+que\s+vem|retomar\s+em|ate\s+\d{2}\/\d{2})\b/i],
-  interest_product: [/\b(crm|automacao|automacao comercial|pipeline|whatsapp|integracao|relatorio|dashboard|workflow|erp|agente|studio|portal|rastreabilidade)\b/i],
+  budget: [/\b(R\$\s?\d[\d\.]*,?\d*\s?(mil|k)?|budget|orcamento|orçamento|teto|envelope|reserva declarada|alcada|alçada)\b/i],
+  purchase_timeline: [/\b(comite\s+(de\s+)?(investimentos\s+)?(foi\s+)?(antecipado\s+)?(para\s+)?\d{2}\/\d{2}|comitê\s+(de\s+)?(investimentos\s+)?(foi\s+)?(antecipado\s+)?(para\s+)?\d{2}\/\d{2}|orcamento\s+fecha|orçamento\s+fecha|go-live|30\s+dias|60\s+dias|90\s+dias|janeiro|fevereiro|marco|março|abril|2027|ano\s+que\s+vem|retomar\s+em|ate\s+\d{2}\/\d{2}|até\s+\d{2}\/\d{2})\b/i],
+  interest_product: [/\b(crm|automacao|automação|automacao comercial|automação comercial|pipeline|whatsapp|integracao|integração|relatorio|relatório|dashboard|workflow|erp|agente|studio|portal|rastreabilidade)\b/i],
   pain_points: [/\b(manual|retrabalho|erro|erros|gargalo|demora|fila|processo|controle|perda de lead|glosa|recall|ruptura|churn|sla|disponibilidade)\b/i],
-  objections: [/\b(sem budget|fora do budget|nao cabe|teto|envelope|concorrente|sem prioridade|timing|desconto|contrato de tres anos|compliance|sem retorno|silencio absoluto)\b/i],
-  decision_maker: [/\b(cfo|ceo|cro|diretor|diretora|vp|socio|socia|fundador|fundadora|decisor|comite|gerente)\b/i],
+  objections: [/\b(sem budget|fora do budget|nao cabe|não cabe|teto|envelope|concorrente|sem prioridade|timing|desconto|contrato de tres anos|contrato de três anos|compliance|sem retorno|silencio absoluto|silêncio absoluto)\b/i],
+  decision_maker: [/\b(cfo|ceo|cro|diretor|diretora|vp|socio|sócio|socia|sócia|fundador|fundadora|decisor|comite|comitê|gerente)\b/i],
 };
 
 function normalize(text: string | null | undefined) {
@@ -180,7 +230,7 @@ function collectTexts(lead: VetraLead) {
 }
 
 function isFalsePricePositive(text: string) {
-  return /nao vou te empurrar|n[aÃƒÆ’Ã‚Â£]o vou te empurrar|seria caro demais pra pouca coisa|caro demais pra pouca coisa/i.test(text);
+  return /nao vou te empurrar|não vou te empurrar|seria caro demais pra pouca coisa|caro demais pra pouca coisa/i.test(text);
 }
 
 function findSignals(lead: VetraLead): EvidenceHit[] {
@@ -196,6 +246,7 @@ function findSignals(lead: VetraLead): EvidenceHit[] {
       const match = rule.patterns.map((pattern) => pattern.exec(item.text)).find(Boolean);
       if (match?.index !== undefined) {
         const evidence = snippet(item.text, match.index);
+
         if (rule.signal === "price_objection" && isFalsePricePositive(evidence)) {
           continue;
         }
@@ -208,6 +259,7 @@ function findSignals(lead: VetraLead): EvidenceHit[] {
           weight: rule.weight,
           field: rule.field,
         });
+
         break;
       }
     }
@@ -228,6 +280,7 @@ function extractField(
   options: { sourceKinds?: SourceKind[] } = {},
 ): ExtractedField | null {
   const texts = collectTexts(lead);
+
   for (const item of texts) {
     if (options.sourceKinds && !options.sourceKinds.includes(item.kind)) {
       continue;
@@ -235,11 +288,14 @@ function extractField(
 
     for (const pattern of EXTRACTORS[field]) {
       const match = pattern.exec(item.text);
+
       if (match?.index !== undefined) {
         const value = snippet(item.text, match.index);
-        if (field === "purchase_timeline" && item.kind === "seller" && /tentar|reagendar|recado|ligacao sem resposta/i.test(value)) {
+
+        if (field === "purchase_timeline" && item.kind === "seller" && /tentar|reagendar|recado|ligacao sem resposta|ligação sem resposta/i.test(value)) {
           continue;
         }
+
         if (field === "objections" && isFalsePricePositive(value)) {
           continue;
         }
@@ -253,6 +309,7 @@ function extractField(
       }
     }
   }
+
   return null;
 }
 
@@ -260,76 +317,59 @@ function isLost(stage: string | null | undefined) {
   return (stage || "").toLowerCase().includes("perdido");
 }
 
-function estimateTemperature(stage: string | null | undefined, score: number) {
-  if (isLost(stage)) return "cold";
-  const normalizedStage = (stage || "").toLowerCase();
-  if (normalizedStage.includes("ganho")) return "hot";
-  if (score >= 72) return "hot";
-  if (score >= 42) return "warm";
-  return "cold";
-}
-
-function scoreLead(stage: string | null | undefined, hits: EvidenceHit[]) {
-  if (isLost(stage)) {
-    const riskPenalty = hits.filter((hit) => hit.field === "risk").length * 2;
-    return Math.max(0, Math.min(15, 10 - riskPenalty));
-  }
-
-  const normalizedStage = (stage || "").toLowerCase();
-  let score = 45;
-
-  if (normalizedStage.includes("contatado")) score = 52;
-  if (normalizedStage.includes("proposta")) score = 62;
-  if (normalizedStage.includes("ganho")) score = 90;
-
-  score += hits.reduce((sum, hit) => sum + hit.weight, 0);
-  return Math.max(0, Math.min(100, score));
-}
-
-function detectLossReason(lead: VetraLead, hits: EvidenceHit[]) {
+function detectLossReason(lead: VetraLead, hits: EvidenceHit[]): LossReason | null {
   if (!isLost(lead.stage)) return null;
 
   const texts = collectTexts(lead);
+  const joined = texts.map((item) => item.text).join(" ");
 
-  const rules: Array<{ reason: string; pattern: RegExp }> = [
-    { reason: "preco", pattern: /perdido por preco|perda por orcamento|perda por orçamento|preco matou|problema.*numero|problema.*número|fora do budget|nao cabe|teto|envelope|fluxo de caixa|37% acima|mais que o dobro|sem budget|custo recorrente|implantacao/i },
-    { reason: "concorrente", pattern: /perdemos para|perdido para|perdida para|perda inequivoca para|contratada|contratou|concorrente escolhido|jurisflow|fluxone|processmax|fornecedor atual|nexops/i },
-    { reason: "timing", pattern: /perdido por timing|ano que vem|2027|retomar em|nao enviar agora|ciclo abre|orcamento abrir|orçamento abrir|congelou investimento|go-live.*2027/i },
-    { reason: "sumico", pattern: /ausencia total de retorno|sem retorno|silencio absoluto|nao respondeu|quatro tentativas|sumiu/i },
+  const rules: Array<{ reason: LossReason["reason"]; pattern: RegExp }> = [
+    {
+      reason: "preco",
+      pattern: /perdido por preco|perdido por preço|perda por orcamento|perda por orçamento|preco matou|preço matou|problema.*numero|problema.*número|fora do budget|nao cabe|não cabe|teto|envelope|fluxo de caixa|37% acima|mais que o dobro|sem budget|custo recorrente|implantacao|implantação/i,
+    },
+    {
+      reason: "concorrente",
+      pattern: /perdemos para|perda inequivoca para|perda inequívoca para|perda.*para|contratada|contratou|concorrente escolhido|jurisflow|fluxone|processmax|fornecedor atual|nexops/i,
+    },
+    {
+      reason: "timing",
+      pattern: /perdido por timing|ano que vem|2027|retomar em|nao enviar agora|não enviar agora|ciclo abre|orcamento abrir|orçamento abrir|congelou investimento|go-live.*2027/i,
+    },
+    {
+      reason: "sumico",
+      pattern: /ausencia total de retorno|ausência total de retorno|sem retorno|silencio absoluto|silêncio absoluto|nao respondeu|não respondeu|quatro tentativas|sumiu/i,
+    },
   ];
 
   for (const rule of rules) {
-    for (const item of texts) {
-      const match = rule.pattern.exec(item.text);
-      if (match?.index !== undefined) {
-        return {
-          reason: rule.reason,
-          evidence: snippet(item.text, match.index),
-          evidence_source: item.source,
-        };
-      }
-    }
-  }
-
-  const joined = texts.map((item) => item.text).join(" ");
-  for (const rule of rules) {
     const match = rule.pattern.exec(joined);
+
     if (match?.index !== undefined) {
+      const source = texts.find((item) => rule.pattern.test(item.text));
+
       return {
         reason: rule.reason,
-        evidence: snippet(joined, match.index),
-        evidence_source: "historico agregado",
+        evidence: source
+          ? snippet(source.text, Math.max(0, source.text.search(rule.pattern)))
+          : snippet(joined, match.index),
+        evidence_source: source?.source || "historico agregado",
       };
     }
   }
 
   const risk = hits.find((hit) => hit.field === "risk");
+
   return risk
     ? { reason: "unclear", evidence: risk.evidence, evidence_source: risk.evidence_source }
-    : { reason: "unclear", evidence: "Motivo de perda nao determinado nas regras preliminares.", evidence_source: "n/a" };
+    : {
+        reason: "unclear",
+        evidence: "Motivo de perda nao determinado nas regras preliminares.",
+        evidence_source: "n/a",
+      };
 }
 
-function choosePrimaryEvidence(lead: VetraLead, hits: EvidenceHit[], lossReason: ReturnType<typeof detectLossReason>) {
+function choosePrimaryEvidence(hits: EvidenceHit[], lossReason: LossReason | null) {
   if (lossReason) {
     return {
       signal: `loss_reason_${lossReason.reason}`,
@@ -343,25 +383,34 @@ function choosePrimaryEvidence(lead: VetraLead, hits: EvidenceHit[], lossReason:
 
   const customerCritical = hits.find((hit) => hit.source_kind === "customer" && hit.field === "risk");
   const customerPositive = hits.find((hit) => hit.source_kind === "customer" && hit.field === "positive");
-  const sellerPositive = hits.find((hit) => hit.source_kind === "seller" && hit.field === "positive");
+  const fairPositive = hits.find((hit) => hit.source_kind === "fair" && hit.field === "positive");
   const anyRisk = hits.find((hit) => hit.field === "risk");
-  return customerCritical || customerPositive || sellerPositive || anyRisk || hits[0] || null;
+
+  return customerCritical || customerPositive || fairPositive || anyRisk || hits[0] || null;
 }
 
-function recommendNextAction(lead: VetraLead, temperature: string, hits: EvidenceHit[], lossReason: ReturnType<typeof detectLossReason>) {
+function recommendNextAction(
+  temperature: string,
+  hits: EvidenceHit[],
+  lossReason: LossReason | null,
+) {
   if (lossReason) {
     if (lossReason.reason === "timing") {
       return "Registrar perda por timing e respeitar a janela de retomada indicada; nao fazer follow-up ativo agora.";
     }
+
     if (lossReason.reason === "sumico") {
       return "Registrar perda por sumico; deixar porta aberta com retomada futura leve, sem insistencia agora.";
     }
+
     if (lossReason.reason === "concorrente") {
       return "Registrar perda por concorrente e capturar aprendizado competitivo no resumo.";
     }
+
     if (lossReason.reason === "preco") {
       return "Registrar perda por preco e explicar se o preco foi causa direta ou proxy de escopo/caixa.";
     }
+
     return "Registrar perda com motivo incerto e nao criar follow-up ativo sem nova evidencia.";
   }
 
@@ -370,23 +419,29 @@ function recommendNextAction(lead: VetraLead, temperature: string, hits: Evidenc
   if (names.has("price_objection")) {
     return "Preparar resposta de ROI e validar budget com o decisor antes de avancar proposta.";
   }
+
   if (names.has("competitor")) {
     return "Mapear criterio de comparacao contra concorrente e reforcar diferencial relevante.";
   }
+
   if (names.has("seller_follow_up_needed")) {
-    return "Fazer nova tentativa objetiva na segunda de manha e pedir confirmacao de interesse em uma pergunta binaria.";
+    return "Fazer nova tentativa objetiva e pedir confirmacao de interesse em uma pergunta binaria.";
   }
+
   if (temperature === "hot") {
     return "Confirmar decisor, valor, prazo e proximo passo contratual em uma chamada curta.";
   }
+
   if (temperature === "warm") {
     return "Qualificar dor, autoridade, budget e timeline antes de priorizar proposta.";
   }
+
   return "Manter baixa prioridade ate surgir evidencia nova de dor, autoridade ou urgencia.";
 }
 
 function uncertaintyNotes(lead: VetraLead, hits: EvidenceHit[]) {
   const notes: string[] = [];
+
   const hasCustomerEvidence = hits.some((hit) => hit.source_kind === "customer");
   const hasPositiveCustomerEvidence = hits.some(
     (hit) => hit.source_kind === "customer" && hit.field === "positive",
@@ -395,9 +450,11 @@ function uncertaintyNotes(lead: VetraLead, hits: EvidenceHit[]) {
   if (!lead.documents?.length) {
     notes.push("Lead sem documentos de cliente; analise depende de notas internas.");
   }
+
   if (!hasCustomerEvidence && !isLost(lead.stage)) {
     notes.push("Nenhuma evidencia direta do cliente foi detectada nas regras preliminares.");
   }
+
   if (!hasPositiveCustomerEvidence && !isLost(lead.stage)) {
     notes.push("Nao ha sinal positivo forte vindo diretamente do cliente.");
   }
@@ -407,11 +464,15 @@ function uncertaintyNotes(lead: VetraLead, hits: EvidenceHit[]) {
 
 export async function analyzeVetraLead(externalId: string) {
   const lead = (await fetchVetraLead(externalId)) as VetraLead;
+
   const hits = findSignals(lead);
   const lossReason = detectLossReason(lead, hits);
-  const score = scoreLead(lead.stage, hits);
-  const temperature = estimateTemperature(lead.stage, score);
-  const primaryEvidence = choosePrimaryEvidence(lead, hits, lossReason);
+
+  const temperatureAnalysis = analyzeTemperature(lead, hits);
+  const temperature = temperatureAnalysis.temperature;
+  const score = temperatureAnalysis.score;
+
+  const primaryEvidence = choosePrimaryEvidence(hits, lossReason);
 
   return {
     external_id: lead.external_id,
@@ -420,9 +481,13 @@ export async function analyzeVetraLead(externalId: string) {
     stage: lead.stage,
     role: lead.role,
     preliminary: true,
+
     suggested_temperature: temperature,
     suggested_score: score,
+    temperature_analysis: temperatureAnalysis,
+
     loss_reason: lossReason,
+
     primary_evidence: primaryEvidence
       ? {
           evidence: primaryEvidence.evidence,
@@ -431,6 +496,7 @@ export async function analyzeVetraLead(externalId: string) {
           source_kind: primaryEvidence.source_kind,
         }
       : null,
+
     extracted_fields: {
       decision_maker: extractField(lead, "decision_maker", { sourceKinds: ["customer", "fair"] }),
       budget: extractField(lead, "budget", { sourceKinds: ["customer", "seller"] }),
@@ -439,9 +505,12 @@ export async function analyzeVetraLead(externalId: string) {
       objections: extractField(lead, "objections"),
       interest_product: extractField(lead, "interest_product", { sourceKinds: ["customer", "fair"] }),
     },
-    suggested_next_action: recommendNextAction(lead, temperature, hits, lossReason),
+
+    suggested_next_action: recommendNextAction(temperature, hits, lossReason),
     detected_signals: hits,
+
     uncertainty: uncertaintyNotes(lead, hits),
+
     source_counts: {
       documents: lead.documents?.length || 0,
       activities: lead.activities?.length || 0,
@@ -456,6 +525,7 @@ export function formatLeadAnalysis(result: Awaited<ReturnType<typeof analyzeVetr
 
   const fieldLine = (label: string, value: ExtractedField | null) => {
     if (!value) return `- ${label}: nao determinado`;
+
     return `- ${label}: ${value.value} (fonte: ${value.evidence_source}; tipo: ${value.source_kind}; confianca: ${value.confidence})`;
   };
 
@@ -464,9 +534,14 @@ export function formatLeadAnalysis(result: Awaited<ReturnType<typeof analyzeVetr
     "",
     `- Temperatura sugerida: ${result.suggested_temperature}`,
     `- Score sugerido: ${result.suggested_score}`,
+    `- Confianca da classificacao: ${Math.round(result.temperature_analysis.confidence * 100)}%`,
+    `- Forca da evidencia do cliente: ${result.temperature_analysis.customerEvidenceStrength}`,
     `- Estagio atual: ${result.stage || "nao informado"}`,
     `- Cargo/funcao: ${result.role || "nao informado"}`,
     result.loss_reason ? `- Motivo de perda: ${result.loss_reason.reason}` : "- Motivo de perda: nao aplicavel",
+    "",
+    "Racional da temperatura:",
+    `- ${result.temperature_analysis.rationale}`,
     "",
     "Evidencia principal:",
     evidence
@@ -494,7 +569,9 @@ export function formatLeadAnalysis(result: Awaited<ReturnType<typeof analyzeVetr
     `Proxima acao sugerida: ${result.suggested_next_action}`,
     "",
     "Incertezas:",
-    ...(result.uncertainty.length ? result.uncertainty.map((item) => `- ${item}`) : ["- nenhuma incerteza relevante detectada"]),
+    ...(result.uncertainty.length
+      ? result.uncertainty.map((item) => `- ${item}`)
+      : ["- nenhuma incerteza relevante detectada"]),
     "",
     "Nada foi gravado no CRM.",
   ].join("\n");
@@ -509,5 +586,3 @@ export const analyzeLead = createTool({
   }),
   execute: async ({ context }) => analyzeVetraLead(context.externalId),
 });
-
-
