@@ -1,4 +1,5 @@
-import { getWeather } from './weather';
+import { analyzeLead } from "./analyzeLead";
+import { getLead, listLeads } from "./vetraCrm";
 
 /**
  * Agent Tools Registry
@@ -6,5 +7,7 @@ import { getWeather } from './weather';
  * Register your tools here. The key should match the tool's 'id'.
  */
 export const tools = {
-  get_weather: getWeather,
+  list_vetra_leads: listLeads,
+  get_vetra_lead: getLead,
+  analyze_vetra_lead: analyzeLead,
 };

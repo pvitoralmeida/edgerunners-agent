@@ -1,75 +1,82 @@
-import { Agent, identify, log, openai, track } from '@runflow-ai/sdk';
-import type { AgentInput } from '@runflow-ai/sdk';
-// import { connector } from '@runflow-ai/sdk';
-import { tools } from './tools';
-import { systemPrompt } from './prompts';
+import { Agent, identify, log, ociGenai, track } from "@runflow-ai/sdk";
+import type { AgentInput } from "@runflow-ai/sdk";
+import { systemPrompt } from "./prompts";
+import { analyzeVetraLead, formatLeadAnalysis } from "./tools/analyzeLead";
+import { tools } from "./tools";
+
+const MAX_DIRECT_ANALYSIS_LEADS = 8;
 
 /**
  * vetra-lead - AI Agent powered by Runflow SDK
  */
 const agent = new Agent({
-  name: 'vetra-lead',
-  model: openai('gpt-4o'),
+  name: "vetra-lead",
+  model: ociGenai("meta.llama-3.3-70b-instruct"),
   instructions: systemPrompt,
   tools,
+  maxToolIterations: 3,
 
   // Memory - stores conversation history per session
   memory: {
-    maxTurns: 10,
+    maxTurns: 3,
   },
 
   // Observability - traces every LLM call, tool execution and memory access
   // 'full' is the default; change to 'standard' (truncated) or 'minimal' (off)
-  observability: 'full',
-
-  // Uncomment to enable RAG (Retrieval Augmented Generation)
-  // rag: {
-  //   vectorStore: 'my-knowledge-base',
-  //   k: 5,
-  //   threshold: 0.7,
-  // },
+  observability: "standard",
 });
 
-// ---------------------------------------------------------------------------
-// Main entry point - called by Runflow runtime.
-//
-// Fields the caller typically sends:
-//   input.message      - User's message (required)
-//   input.sessionId    - Conversation id (same value = same memory thread)
-//   input.userId       - User id (auto-generated if omitted)
-//   input.channel      - Channel hint: 'whatsapp' | 'widget' | 'api' | 'webhook' | ...
-//   input.file         - Media file (audio/image/video) for auto-processing
-//   input.messages     - Additional context messages (not persisted)
-//
-// Auto-enriched by the platform (shape varies by invocation source):
-//   input.metadata     - Additional context (ip, userAgent, triggerId,
-//                        originalPayload, customHeaders, ...)
-//   input.request      - Raw HTTP request { body, headers, cookies, query, params }.
-//                        Only populated on direct HTTP Agent API calls; use
-//                        optional chaining: input.request?.body
-// ---------------------------------------------------------------------------
+function getDirectAnalyzeLeadIds(message: string) {
+  if (!/analy[sz]e?_?vetra_?lead|analisar|analise/i.test(message)) {
+    return [];
+  }
+
+  const ids = message.match(/\bL-\d{3}\b/gi) || [];
+  return [...new Set(ids.map((id) => id.toUpperCase()))].slice(0, MAX_DIRECT_ANALYSIS_LEADS);
+}
+
 export async function main(input: AgentInput) {
   const { message, sessionId } = input;
 
-  // Identify groups all logs, traces and memory under this user
-  // Replace with real user data from your input (e.g. input.phone, input.email)
-  identify('demo-user@example.com');
+  // Identify groups all logs, traces and memory under this user.
+  identify("demo-user@example.com");
 
-  // --- More identify examples ---
-  // identify('+5511999999999');                              // phone
-  // identify({ type: 'hubspot_contact', value: 'cid_123' });// CRM
+  log("Processing message", { sessionId, messageLength: message.length });
 
-  log('Processing message', { sessionId, messageLength: message.length });
+  const directLeadIds = getDirectAnalyzeLeadIds(message);
+  if (directLeadIds.length > 0) {
+    const reports: string[] = [];
+
+    for (const leadId of directLeadIds) {
+      const analysis = await analyzeVetraLead(leadId);
+      reports.push(formatLeadAnalysis(analysis));
+    }
+
+    const suffix = directLeadIds.length === MAX_DIRECT_ANALYSIS_LEADS
+      ? "\n\nObservacao: limitei a analise direta aos primeiros 8 leads pedidos para manter o teste legivel."
+      : "";
+
+    track("direct_lead_analysis", {
+      leadIds: directLeadIds,
+      count: directLeadIds.length,
+      model: "deterministic-tool-path",
+      hasSession: !!sessionId,
+    });
+
+    return {
+      message: reports.join("\n\n---\n\n") + suffix,
+      metadata: {
+        directToolPath: true,
+        tool: "analyze_vetra_lead",
+        leadIds: directLeadIds,
+      },
+    };
+  }
 
   const result = await agent.process({ message, sessionId });
 
-  // --- Connector example (uncomment to call an external service) ---
-  // const lead = await connector('hubspot', 'create-contact', {
-  //   body: { email: 'user@email.com', firstname: 'John' },
-  // });
-
-  track('message_processed', {
-    model: 'gpt-4o',
+  track("message_processed", {
+    model: "meta.llama-3.3-70b-instruct",
     hasSession: !!sessionId,
   });
 
