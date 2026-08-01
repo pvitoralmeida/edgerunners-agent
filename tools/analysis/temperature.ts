@@ -71,11 +71,12 @@ function round2(value: number) {
 }
 
 function isLostStage(stage: string | null | undefined) {
-  return normalizeText(stage).includes("perdido");
+  const text = normalizeText(stage).replace(/nao perdido/g, "");
+  return /\bperdido\b/.test(text);
 }
 
 function isWonStage(stage: string | null | undefined) {
-  return normalizeText(stage).includes("ganho");
+  return /\bganho\b/.test(normalizeText(stage));
 }
 
 function stageSuggestsProgress(stage: string | null | undefined) {
@@ -125,7 +126,7 @@ function detectCustomerEvidenceStrength(hits: TemperatureEvidenceHit[]): Custome
     return "moderate";
   }
 
-  if (hits.length > 0) {
+  if (customerHits.length > 0) {
     return "weak";
   }
 

@@ -532,7 +532,12 @@ function recommendNextAction(
   return "Manter baixa prioridade ate surgir evidencia nova de dor, autoridade ou urgencia.";
 }
 
-function uncertaintyNotes(lead: VetraLead, hits: EvidenceHit[]) {
+function uncertaintyNotes(
+  lead: VetraLead,
+  hits: EvidenceHit[],
+  temperatureAnalysis: ReturnType<typeof analyzeTemperature>,
+  lossReason: LossReason | null,
+) {
   const notes: string[] = [];
 
   const hasCustomerEvidence = hits.some((hit) => hit.source_kind === "customer");
@@ -550,6 +555,20 @@ function uncertaintyNotes(lead: VetraLead, hits: EvidenceHit[]) {
 
   if (!hasPositiveCustomerEvidence && !isLost(lead.stage)) {
     notes.push("Nao ha sinal positivo forte vindo diretamente do cliente.");
+  }
+
+  if (!hasCustomerEvidence && hits.length > 0) {
+    notes.push("Evidencia presente apenas em notas de vendedor/feira; nao confirma intencao do cliente.");
+  }
+
+  if (lossReason?.reason === "unclear") {
+    notes.push("Motivo de perda incerto; revisar manualmente antes de arquivar.");
+  }
+
+  if (temperatureAnalysis.confidence < 0.6) {
+    notes.push(
+      `Confianca baixa na classificacao (${Math.round(temperatureAnalysis.confidence * 100)}%); tratar como indicativa.`,
+    );
   }
 
   return notes;
@@ -603,7 +622,7 @@ export async function analyzeVetraLead(externalId: string) {
     deal_value: extractDealValue(lead),
     detected_signals: hits,
 
-    uncertainty: uncertaintyNotes(lead, hits),
+    uncertainty: uncertaintyNotes(lead, hits, temperatureAnalysis, lossReason),
 
     source_counts: {
       documents: lead.documents?.length || 0,
@@ -629,6 +648,11 @@ export function formatLeadAnalysis(result: Awaited<ReturnType<typeof analyzeVetr
     `- Temperatura sugerida: ${result.suggested_temperature}`,
     `- Score sugerido: ${result.suggested_score}`,
     `- Confianca da classificacao: ${Math.round(result.temperature_analysis.confidence * 100)}%`,
+    ...(result.temperature_analysis.confidence < 0.6
+      ? [
+          `- Aviso: classificacao com confianca baixa (${Math.round(result.temperature_analysis.confidence * 100)}%) - tratar como indicativa.`,
+        ]
+      : []),
     `- Forca da evidencia do cliente: ${result.temperature_analysis.customerEvidenceStrength}`,
     ...(result.deal_value.amount !== null
       ? [
