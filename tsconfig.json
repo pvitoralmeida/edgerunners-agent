@@ -10,7 +10,7 @@
   },
   "include": [
     "*.ts",
-    "tools/*.ts",
+    "tools/**/*.ts",
     "prompts/*.ts"
   ]
 }
