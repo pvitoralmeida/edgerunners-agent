@@ -53,6 +53,17 @@ type ExtractedField = {
   confidence: "high" | "medium" | "low";
 };
 
+type DealValueExtraction = {
+  amount: number | null;
+  raw: string | null;
+  periodicity: "mensal" | "anual" | "unico" | "nao_determinado";
+  evidence_source: string | null;
+  source_kind: SourceKind | null;
+  confidence: "high" | "medium" | "low";
+};
+
+type PriorityLabel = "alta" | "media" | "baixa";
+
 type SignalRule = {
   signal: string;
   weight: number;
@@ -180,6 +191,88 @@ const EXTRACTORS = {
   objections: [/\b(sem budget|fora do budget|nao cabe|não cabe|teto|envelope|concorrente|sem prioridade|timing|desconto|contrato de tres anos|contrato de três anos|compliance|sem retorno|silencio absoluto|silêncio absoluto)\b/i],
   decision_maker: [/\b(cfo|ceo|cro|diretor|diretora|vp|socio|sócio|socia|sócia|fundador|fundadora|decisor|comite|comitê|gerente)\b/i],
 };
+
+const DEAL_VALUE_PATTERN = /\bR\$\s?(\d[\d.]*(?:,\d+)?)\s?(mil|milhao|milhão|k)?\b/i;
+
+const PERIODICITY_PATTERNS: Array<{ periodicity: DealValueExtraction["periodicity"]; patterns: RegExp }> = [
+  {
+    periodicity: "mensal",
+    patterns: /\b(mensal|mensalidade|por mes|por mês|ao mes|ao mês|\/mes)\b/i,
+  },
+  {
+    periodicity: "anual",
+    patterns: /\b(anual|por ano|ao ano|\/ano)\b/i,
+  },
+  {
+    periodicity: "unico",
+    patterns: /\b(unica vez|única vez|unico|único|setup|implantacao|implantação|implementacao|implementação|taxa unica|taxa única)\b/i,
+  },
+];
+
+function parseCurrencyToNumber(raw: string): number | null {
+  let cleaned = raw.replace(/R\$/i, "").replace(/\s+/g, "").trim().toLowerCase();
+  let multiplier = 1;
+
+  if (/milhao|milhão/.test(cleaned)) {
+    multiplier = 1_000_000;
+    cleaned = cleaned.replace(/milhao|milhão/, "");
+  } else if (/mil|k$/.test(cleaned)) {
+    multiplier = 1_000;
+    cleaned = cleaned.replace(/mil|k$/, "");
+  }
+
+  cleaned = cleaned.replace(/\./g, (match, offset) => {
+    return cleaned.slice(offset + 1).includes(",") ? "" : match;
+  });
+
+  if (!cleaned.includes(",")) {
+    cleaned = cleaned.replace(/\./g, "");
+  }
+
+  cleaned = cleaned.replace(/,/g, ".");
+
+  const amount = Number(cleaned);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+
+  return Math.round(amount * multiplier * 100) / 100;
+}
+
+export function extractDealValue(lead: VetraLead): DealValueExtraction {
+  const noValue: DealValueExtraction = {
+    amount: null,
+    raw: null,
+    periodicity: "nao_determinado",
+    evidence_source: null,
+    source_kind: null,
+    confidence: "low",
+  };
+
+  const texts = collectTexts(lead).filter((item) => item.kind !== "fair");
+
+  for (const item of texts) {
+    const match = DEAL_VALUE_PATTERN.exec(item.text);
+    if (!match?.index) continue;
+
+    const raw = match[0].trim();
+    const amount = parseCurrencyToNumber(raw);
+    if (amount === null) continue;
+
+    const periodicity =
+      PERIODICITY_PATTERNS.find(({ patterns }) => patterns.test(item.text))?.periodicity ??
+      "nao_determinado";
+
+    return {
+      amount,
+      raw,
+      periodicity,
+      evidence_source: item.source,
+      source_kind: item.kind,
+      confidence: confidenceForSource(item.kind),
+    };
+  }
+
+  return noValue;
+}
 
 function normalize(text: string | null | undefined) {
   return (text || "").replace(/\s+/g, " ").trim();
@@ -507,6 +600,7 @@ export async function analyzeVetraLead(externalId: string) {
     },
 
     suggested_next_action: recommendNextAction(temperature, hits, lossReason),
+    deal_value: extractDealValue(lead),
     detected_signals: hits,
 
     uncertainty: uncertaintyNotes(lead, hits),
@@ -536,6 +630,15 @@ export function formatLeadAnalysis(result: Awaited<ReturnType<typeof analyzeVetr
     `- Score sugerido: ${result.suggested_score}`,
     `- Confianca da classificacao: ${Math.round(result.temperature_analysis.confidence * 100)}%`,
     `- Forca da evidencia do cliente: ${result.temperature_analysis.customerEvidenceStrength}`,
+    ...(result.deal_value.amount !== null
+      ? [
+          "Valor estimado:",
+          `- R$ ${result.deal_value.amount.toLocaleString("pt-BR")} (${result.deal_value.periodicity})`,
+          `- Fonte: ${result.deal_value.evidence_source}`,
+          `- Confianca: ${result.deal_value.confidence}`,
+          "",
+        ]
+      : ["Valor estimado:", "- Nao determinado.", ""]),
     `- Estagio atual: ${result.stage || "nao informado"}`,
     `- Cargo/funcao: ${result.role || "nao informado"}`,
     result.loss_reason ? `- Motivo de perda: ${result.loss_reason.reason}` : "- Motivo de perda: nao aplicavel",
